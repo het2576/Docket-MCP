@@ -281,3 +281,18 @@ def test_llm_calls_respect_the_run_deadline():
         llm._budget(30)
     llm.set_deadline(None)
     assert llm._budget(30) == 30
+
+
+def test_new_tasks_get_an_open_status(monkeypatch):
+    from backend import tracker_server
+
+    schema = {"Status": {"type": "status", "status": {"options": [{"name": "Done"}, {"name": "Not started"}, {"name": "In progress"}]}}}
+    monkeypatch.setattr(tracker_server, "_database_properties", lambda: schema)
+    assert tracker_server._new_task_status() == {"status": {"name": "Not started"}}
+    object.__setattr__(settings, "notion_status_new_value", "In progress")
+    try:
+        assert tracker_server._new_task_status() == {"status": {"name": "In progress"}}
+    finally:
+        object.__setattr__(settings, "notion_status_new_value", None)
+    monkeypatch.setattr(tracker_server, "_database_properties", lambda: {"Status": {"type": "rich_text"}})
+    assert tracker_server._new_task_status() is None
