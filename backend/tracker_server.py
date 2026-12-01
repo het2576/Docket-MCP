@@ -358,6 +358,24 @@ def search_similar_tasks(query: str) -> list[dict]:
     return rank_similar_tasks(query, list_open_tasks())
 
 
+def _new_task_status() -> dict[str, Any] | None:
+    """Status for a newly filed task, so it shows up in the board instead of under "No status".
+
+    Uses NOTION_STATUS_NEW_VALUE if set and present, otherwise the first option that isn't a
+    "done" value (e.g. "Not started").
+    """
+    prop = _database_properties().get(settings.notion_status_property) or {}
+    prop_type = prop.get("type")
+    if prop_type not in ("status", "select"):
+        return None
+    options = [option.get("name", "") for option in prop.get(prop_type, {}).get("options", [])]
+    done = {value.lower() for value in settings.notion_done_values}
+    wanted = settings.notion_status_new_value
+    choice = next((o for o in options if wanted and o.lower() == wanted.lower()), None)
+    choice = choice or next((o for o in options if o.lower() not in done), None)
+    return {prop_type: {"name": choice}} if choice else None
+
+
 def _text_property(prop_type: str | None, value: str) -> dict[str, Any] | None:
     """Build a property value for free text, or None when the column can't hold it as text."""
     if prop_type == "rich_text":
@@ -407,6 +425,9 @@ def create_task(
         source_prop = _text_property(types.get(settings.notion_source_property), source_meeting)
         if source_prop:
             properties[settings.notion_source_property] = source_prop
+    status_prop = _new_task_status()
+    if status_prop:
+        properties[settings.notion_status_property] = status_prop
     properties[settings.notion_title_property] = {"title": [{"text": {"content": title}}]}
 
     data = _notion_request(

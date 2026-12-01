@@ -57,6 +57,8 @@ class Settings:
     notion_owner_property: str = os.getenv("NOTION_OWNER_PROPERTY", "Owner")
     notion_due_date_property: str = os.getenv("NOTION_DUE_DATE_PROPERTY", "Due Date")
     notion_status_property: str = os.getenv("NOTION_STATUS_PROPERTY", "Status")
+    # Status given to newly filed tasks; default: the first status option that isn't a "done" value.
+    notion_status_new_value: str | None = os.getenv("NOTION_STATUS_NEW_VALUE") or None
     notion_source_property: str = os.getenv("NOTION_SOURCE_PROPERTY", "Source Meeting")
     notion_done_values: list[str] = None  # type: ignore[assignment]
 
