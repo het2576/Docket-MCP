@@ -38,10 +38,10 @@ python -m evals.run                           # full Gemini suite
 - [How Docket Uses MCP](#how-docket-uses-mcp)
 - [Architecture](#architecture)
 - [Quick Start](#quick-start)
+- [Connect Docket to your agent](#connect-docket-to-your-agent)
 - [Environment Variables](#environment-variables)
 - [Using the App](#using-the-app)
 - [MCP Server — Tool Reference](#mcp-server--tool-reference)
-- [MCP Server — Usage Examples](#mcp-server--usage-examples)
 - [Notion Database Setup](#notion-database-setup)
 - [CLI & Agent Commands](#cli--agent-commands)
 - [Sample Transcripts](#sample-transcripts)
@@ -81,7 +81,7 @@ Docket ships two MCP servers:
 | `create_task` | `(title, owner?, due_date?, source_meeting?) → Task` | Creates a new task in Notion, resolving relative dates ("Friday" → ISO date) |
 | `update_task` | `(task_id, note?, due_date?) → Task` | Adds a meeting note to an existing task and optionally moves its due date. Used instead of filing a duplicate. |
 
-The agent in `backend/agent.py` calls these tools directly as Python functions. Because the server is also a proper `FastMCP` server, the same tools are available to any MCP host that registers the server — see [MCP Server — Usage Examples](#mcp-server--usage-examples).
+The agent in `backend/agent.py` calls these tools directly as Python functions. Because the server is also a proper `FastMCP` server, the same tools are available to any MCP host that registers the server — see [Connect Docket to your agent](#connect-docket-to-your-agent).
 
 ---
 
@@ -157,6 +157,103 @@ npm run dev
 Open [http://localhost:3000](http://localhost:3000).
 
 > **Demo mode (no API keys needed):** The app works without any keys. It falls back to a rule-based heuristic extractor and a mock Notion tracker so you can explore the full UI flow immediately.
+
+---
+
+## Connect Docket to your agent
+
+Docket is a standard **MCP server**, so any MCP client (Claude Code, Claude Desktop, Cursor, your own agent) can use it. It runs **on your machine** over stdio with **your own keys**; there's no hosted version, and nothing is shared with anyone else.
+
+### 1. One-time setup (about 2 minutes)
+
+```bash
+git clone https://github.com/het2576/Docket-MCP.git
+cd Docket-MCP
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env.local     # add GEMINI_API_KEY, NOTION_API_KEY, NOTION_DATABASE_ID
+```
+
+The server reads `.env.local` itself, so you don't have to put keys in your client's config. **No keys yet?** It still works in demo mode: rule-based extraction and a built-in demo tracker, so you can try every tool before connecting Notion.
+
+### 2. Pick a server
+
+| Server | File | Gives your agent |
+|---|---|---|
+| `docket` (recommended) | `backend/docket_server.py` | `review_transcript` (the whole review pipeline, read-only) + all tracker tools |
+| `docket-tracker` | `backend/tracker_server.py` | Tracker tools only: `list_open_tasks`, `search_similar_tasks`, `create_task`, `update_task` |
+
+### 3. Add it to your client
+
+Use **absolute paths** (`~` is not expanded in most client configs). Replace `/ABSOLUTE/PATH/TO` with where you cloned the repo.
+
+**Claude Code** (tested):
+
+```bash
+claude mcp add docket -s user -- /ABSOLUTE/PATH/TO/Docket-MCP/.venv/bin/python /ABSOLUTE/PATH/TO/Docket-MCP/backend/docket_server.py
+claude mcp list      # docket: ✔ Connected
+```
+
+`-s user` makes it available in every project; leave it out to add it to the current project only.
+
+**Claude Desktop**: in `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/`), then restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "docket": {
+      "command": "/ABSOLUTE/PATH/TO/Docket-MCP/.venv/bin/python",
+      "args": ["/ABSOLUTE/PATH/TO/Docket-MCP/backend/docket_server.py"]
+    }
+  }
+}
+```
+
+**Cursor**: the same `mcpServers` block in `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project).
+
+**Any other MCP client**: register a stdio server with command `/ABSOLUTE/PATH/TO/Docket-MCP/.venv/bin/python` and argument `/ABSOLUTE/PATH/TO/Docket-MCP/backend/docket_server.py`. To pass keys from the client instead of `.env.local`, set them as environment variables (Claude Code: `claude mcp add docket -e GEMINI_API_KEY=... -- ...`).
+
+### 4. Talk to it
+
+> "Review this transcript with docket and show me what's new, what's a duplicate and what needs a decision." *(paste or attach the transcript)*
+> "File the new items, and for the duplicates add a note to the existing task instead."
+> "Is there already a task about the onboarding copy?"
+
+**Safe by design:** `review_transcript` never writes anything. Creating or updating a task is a separate tool call (`create_task`, `update_task`), so your client asks you to approve it first. That's the same human sign-off the web app has.
+
+**Current limits:** local stdio only (no remote URL to share yet); each person uses their own Gemini key and Notion database; the Notion database needs Name / Owner / Due Date / Status / Source Meeting columns, and other names can be mapped in `.env.local` (see [Notion Database Setup](#notion-database-setup)).
+
+### Use the tools from Python
+
+The tools are plain Python functions. Import and call them without the MCP layer for scripts, notebooks, or other agents:
+
+```python
+import os
+os.environ["NOTION_API_KEY"] = "your_key"
+os.environ["NOTION_DATABASE_ID"] = "your_db_id"
+
+from backend.tracker_server import list_open_tasks, search_similar_tasks, create_task
+
+# Check what's open
+tasks = list_open_tasks()
+for task in tasks:
+    print(f"{task['title']} — {task['owner']} — {task['due_date']}")
+
+# Before creating, check for duplicates
+candidates = search_similar_tasks("deploy the staging environment")
+if candidates and candidates[0]["similarity"] > 0.78:
+    print(f"Already exists: {candidates[0]['title']}")
+else:
+    created = create_task(
+        title="Deploy the staging environment",
+        owner="Arjun",
+        due_date="end of week",
+        source_meeting="Deployment planning call"
+    )
+    print(f"Created: {created['url']}")
+```
+
+Run it from the repo root so `backend` is importable.
 
 ---
 
@@ -310,108 +407,6 @@ create_task(
 ```
 
 If `due_date` cannot be resolved to an ISO date (e.g. a free-text phrase like "sometime next sprint"), it is appended to the task title as `(Due: sometime next sprint)` so the information is never silently dropped.
-
----
-
-## MCP Server — Usage Examples
-
-The MCP tracker server can be used in three ways beyond the Docket UI.
-
----
-
-### 1. Register with Claude Desktop
-
-Add to your `claude_desktop_config.json` (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS):
-
-```json
-{
-  "mcpServers": {
-    "docket-tracker": {
-      "command": "~/Docket-MCP/.venv/bin/python",
-      "args": ["~/Docket-MCP/backend/tracker_server.py"],
-      "env": {
-        "NOTION_API_KEY": "your_notion_integration_secret_here",
-        "NOTION_DATABASE_ID": "your_notion_database_id_here"
-      }
-    }
-  }
-}
-```
-
-To give Claude the full agent, point `args` at `backend/docket_server.py` instead (and add `GEMINI_API_KEY`). Then: *"Review this transcript and file the new items after I confirm."*
-
-Restart Claude Desktop. You can now ask Claude things like:
-
-> "What are my open tasks?"
-> "Is there already a task about onboarding copy?"
-> "Create a task for Het to review the API rate limits by Thursday."
-
----
-
-### 2. Register with Claude Code (CLI)
-
-Add the server to your Claude Code MCP config:
-
-```bash
-claude mcp add docket-tracker \
-  ~/Docket-MCP/.venv/bin/python \
-  ~/Docket-MCP/backend/tracker_server.py \
-  --env NOTION_API_KEY=your_notion_integration_secret_here \
-  --env NOTION_DATABASE_ID=your_notion_database_id_here
-```
-
-Then in any Claude Code session:
-
-```
-/mcp docket-tracker list_open_tasks
-```
-
-Or just describe what you want and Claude Code will call the tool automatically:
-
-> "Check if we already have a task for the login page redesign, and if not, create one assigned to Maya due next Friday."
-
----
-
-### 3. Use from Python directly
-
-The tools are plain Python functions. Import and call them without the MCP layer for scripts, notebooks, or other agents:
-
-```python
-import os
-os.environ["NOTION_API_KEY"] = "your_key"
-os.environ["NOTION_DATABASE_ID"] = "your_db_id"
-
-from backend.tracker_server import list_open_tasks, search_similar_tasks, create_task
-
-# Check what's open
-tasks = list_open_tasks()
-for task in tasks:
-    print(f"{task['title']} — {task['owner']} — {task['due_date']}")
-
-# Before creating, check for duplicates
-candidates = search_similar_tasks("deploy the staging environment")
-if candidates and candidates[0]["similarity"] > 0.78:
-    print(f"Already exists: {candidates[0]['title']}")
-else:
-    created = create_task(
-        title="Deploy the staging environment",
-        owner="Arjun",
-        due_date="end of week",
-        source_meeting="Deployment planning call"
-    )
-    print(f"Created: {created['url']}")
-```
-
----
-
-### 4. Use via FastMCP CLI (development / testing)
-
-```bash
-# Run the server in dev mode (streams tool calls to stdout)
-source .venv/bin/activate
-NOTION_API_KEY=... NOTION_DATABASE_ID=... \
-  fastmcp dev backend/tracker_server.py
-```
 
 ---
 
